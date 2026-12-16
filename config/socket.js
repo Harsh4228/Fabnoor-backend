@@ -1,4 +1,6 @@
 import { Server } from "socket.io";
+import jwt from "jsonwebtoken";
+import userModel from "../models/userModel.js";
 
 let io = null;
 
@@ -9,6 +11,18 @@ let io = null;
 const initSocket = (server) => {
   io = new Server(server, {
     cors: { origin: "*" },
+  });
+
+  // Events carry customer numbers and messages, so only admins may connect.
+  io.use(async (socket, next) => {
+    try {
+      const { id } = jwt.verify(socket.handshake.auth?.token, process.env.JWT_SECRET);
+      const user = await userModel.findById(id).select("role");
+      if (user?.role !== "admin") throw new Error();
+      next();
+    } catch {
+      next(new Error("Not authorized"));
+    }
   });
 
   io.on("connection", (socket) => {

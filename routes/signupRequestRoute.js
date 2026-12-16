@@ -7,11 +7,12 @@ import {
 } from "../controllers/signupRequestController.js";
 import authUser from "../middleware/auth.js";
 import adminAuth from "../middleware/adminAuth.js";
+import { formLimiter } from "../utils/security.js";
 
 const signupRequestRouter = express.Router();
 
 // Public – any visitor can submit a request
-signupRequestRouter.post("/create", createSignupRequest);
+signupRequestRouter.post("/create", formLimiter, createSignupRequest);
 
 // Admin only
 signupRequestRouter.get("/all", authUser, adminAuth, getAllSignupRequests);

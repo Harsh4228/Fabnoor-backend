@@ -127,6 +127,7 @@ const orderSchema = new mongoose.Schema(
         "Out for Delivery",
         "Delivered",
         "Cancelled",
+        "Payment Pending",
       ],
       default: "Order Placed",
     },
@@ -161,21 +162,19 @@ const orderSchema = new mongoose.Schema(
 );
 
 // Auto-generate a sequential human-friendly orderNumber if not present
-orderSchema.pre("save", async function (next) {
+orderSchema.index({ userId: 1, createdAt: -1 });
+orderSchema.index({ status: 1, createdAt: -1 });
+
+orderSchema.pre("save", async function () {
   if (!this.orderNumber) {
-    try {
-      const counter = await counterModel.findOneAndUpdate(
-        { _id: "orderNumber" },
-        { $inc: { seq: 1 } },
-        { new: true, upsert: true }
-      );
-      const padded = String(counter.seq).padStart(5, "0");
-      this.orderNumber = `FBN-${padded}`;
-    } catch (err) {
-      return next(err);
-    }
+    const counter = await counterModel.findOneAndUpdate(
+      { _id: "orderNumber" },
+      { $inc: { seq: 1 } },
+      { new: true, upsert: true }
+    );
+    const padded = String(counter.seq).padStart(5, "0");
+    this.orderNumber = `FBN-${padded}`;
   }
-  next();
 });
 
 orderSchema.plugin(softDeletePlugin);

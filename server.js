@@ -18,6 +18,8 @@ import pageImageRouter from "./routes/pageImageRoute.js";
 import signupRequestRouter from "./routes/signupRequestRoute.js";
 import whatsappRouter from "./routes/whatsappRoute.js";
 import cors from "cors";
+import helmet from "helmet";
+import sitemap from "./routes/sitemapRoute.js";
 import { initSocket } from "./config/socket.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -39,6 +41,8 @@ process.on('unhandledRejection', (reason) => {
 const app = express();
 const port = process.env.PORT || 3000;
 
+// This is a cross-origin JSON API: the storefront must be able to read it.
+app.use(helmet({ contentSecurityPolicy: false, crossOriginResourcePolicy: { policy: "cross-origin" } }));
 app.use(cors({
   origin: true,
   credentials: true
@@ -89,6 +93,8 @@ app.use("/api/hero", heroRouter);
 app.use("/api/page-images", pageImageRouter);
 app.use("/api/signup-request", signupRequestRouter);
 app.use("/api/whatsapp", whatsappRouter);
+
+app.get("/sitemap.xml", sitemap);
 
 // Health
 app.get("/", (req, res) => {

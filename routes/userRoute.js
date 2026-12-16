@@ -2,6 +2,7 @@ import express from 'express';
 import { loginUser, registerUser, adminLogin, getProfile, updateProfile, getAllUsers, getUserFullDetails, deleteUser, makeAdmin, removeAdmin, requestResetOtp, resetPassword, listDeletedUsers, restoreUser, permanentlyDeleteUser } from '../controllers/userController.js';
 import authUser from '../middleware/auth.js';
 import adminAuth from '../middleware/adminAuth.js';
+import { loginLimiter, loginIpLimiter, otpRequestLimiter, otpIpLimiter, resetLimiter, formLimiter } from '../utils/security.js';
 const router = express.Router()
 
 const userRouter = express.Router();
@@ -10,12 +11,12 @@ router.get("/", (req, res) => {
   res.json({ status: "user route working" })
 })
 
-userRouter.post('/register', registerUser)
-userRouter.post('/login', loginUser)
-userRouter.post('/admin', adminLogin)
+userRouter.post('/register', formLimiter, registerUser)
+userRouter.post('/login', loginIpLimiter, loginLimiter, loginUser)
+userRouter.post('/admin', loginIpLimiter, loginLimiter, adminLogin)
 
-userRouter.post('/request-reset-otp', requestResetOtp);
-userRouter.post('/reset-password', resetPassword);
+userRouter.post('/request-reset-otp', otpIpLimiter, otpRequestLimiter, requestResetOtp);
+userRouter.post('/reset-password', resetLimiter, resetPassword);
 
 userRouter.get("/profile", authUser, getProfile);
 userRouter.post("/profile", authUser, updateProfile);

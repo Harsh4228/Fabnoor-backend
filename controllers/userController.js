@@ -3,6 +3,7 @@ import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import mongoose from "mongoose";
 import dns from "dns";
+import crypto from "crypto";
 import { promisify } from "util";
 import userModel from "../models/userModel.js";
 import { sendWelcomeEmail, sendResetOtpEmail } from "../config/emailService.js";
@@ -22,22 +23,26 @@ const createToken = (user) => {
   );
 };
 
+// Same answer for a wrong email and a wrong password, so accounts can't be probed.
+const findForLogin = async (email, password) => {
+  if (typeof email !== "string" || typeof password !== "string") return null;
+  const user = await userModel.findOne({ email });
+  if (!user || !(await bcrypt.compare(password, user.password))) return null;
+  return user;
+};
+
 /* ================= USER LOGIN ================= */
 const loginUser = async (req, res) => {
   try {
     const { email, password } = req.body;
 
-    const user = await userModel.findOne({ email });
+    const user = await findForLogin(email, password);
     if (!user) {
-      return res.json({ success: false, message: "User doesn't exist" });
-    }
-
-    const isMatch = await bcrypt.compare(password, user.password);
-    if (!isMatch) {
-      return res.json({ success: false, message: "Invalid credentials" });
+      return res.json({ success: false, message: "Invalid email or password" });
     }
 
     const token = createToken(user);
+    res.locals.loginOk = true;
 
     return res.json({
       success: true,
@@ -137,14 +142,9 @@ const adminLogin = async (req, res) => {
   try {
     const { email, password } = req.body;
 
-    const user = await userModel.findOne({ email });
+    const user = await findForLogin(email, password);
     if (!user) {
-      return res.json({ success: false, message: "User doesn't exist" });
-    }
-
-    const isMatch = await bcrypt.compare(password, user.password);
-    if (!isMatch) {
-      return res.json({ success: false, message: "Invalid credentials" });
+      return res.json({ success: false, message: "Invalid email or password" });
     }
 
     // ✅ ENSURE USER IS ADMIN
@@ -153,6 +153,7 @@ const adminLogin = async (req, res) => {
     }
 
     const token = createToken(user);
+    res.locals.loginOk = true;
 
     return res.json({
       success: true,
@@ -416,46 +417,39 @@ const removeAdmin = async (req, res) => {
 };
 
 /* ================= REQUEST RESET OTP ================= */
+const OTP_TTL = 10 * 60 * 1000;
+const MAX_OTP_ATTEMPTS = 5;
+
 const requestResetOtp = async (req, res) => {
   try {
     const { email } = req.body;
-    if (!email) {
+    if (!email || typeof email !== "string") {
       return res.json({ success: false, message: "Email is required" });
     }
 
+    // Same reply whether or not the account exists.
+    const reply = {
+      success: true,
+      message: "If an account exists for this email, an OTP has been sent",
+    };
+
     const user = await userModel.findOne({ email });
-    if (!user) {
-      return res.json({ success: false, message: "User not found" });
-    }
+    if (!user) return res.json(reply);
 
-    // Generate a 6-digit OTP
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
-    const expireAt = Date.now() + 10 * 60 * 1000; // 10 minutes
-
-    user.resetOtp = otp;
-    user.resetOtpExpireAt = expireAt;
+    user.resetOtp = crypto.randomInt(100000, 1000000).toString();
+    user.resetOtpExpireAt = Date.now() + OTP_TTL;
+    user.resetOtpAttempts = 0;
     await user.save();
 
-    console.log("╔══════════════════════════════════╗");
-    console.log(`║  OTP for ${user.email}`);
-    console.log(`║  CODE: ${otp}  (10 min)`);
-    console.log("╚══════════════════════════════════╝");
-
-    // Send the OTP via Email
-    const emailSent = await sendResetOtpEmail(user.email, otp);
-
-    if (emailSent) {
-      return res.json({
-        success: true,
-        message: "OTP sent successfully to your email address",
-      });
-    } else {
+    const emailSent = await sendResetOtpEmail(user.email, user.resetOtp);
+    if (!emailSent) {
       return res.json({
         success: false,
         message: "Failed to send OTP email. Please try again later.",
       });
     }
 
+    return res.json(reply);
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -466,7 +460,7 @@ const resetPassword = async (req, res) => {
   try {
     const { email, otp, newPassword } = req.body;
 
-    if (!email || !otp || !newPassword) {
+    if (![email, otp, newPassword].every((v) => typeof v === "string" && v)) {
       return res.json({ success: false, message: "Missing required fields" });
     }
 
@@ -474,27 +468,31 @@ const resetPassword = async (req, res) => {
       return res.json({ success: false, message: "Password must be at least 8 characters" });
     }
 
-    const user = await userModel.findOne({ email });
-    if (!user) {
-      return res.json({ success: false, message: "User not found" });
+    // Count the attempt first, atomically, so parallel guesses can't slip past.
+    const user = await userModel.findOneAndUpdate(
+      {
+        email,
+        resetOtp: { $ne: "" },
+        resetOtpExpireAt: { $gt: Date.now() },
+        resetOtpAttempts: { $not: { $gte: MAX_OTP_ATTEMPTS } },
+      },
+      { $inc: { resetOtpAttempts: 1 } },
+      { new: true }
+    );
+
+    if (!user || user.resetOtp !== otp.trim()) {
+      return res.json({
+        success: false,
+        message: "Invalid or expired OTP. Request a new one if this keeps happening.",
+      });
     }
 
-    // Verify OTP and Expiration
-    if (user.resetOtp !== otp) {
-      return res.json({ success: false, message: "Invalid OTP" });
-    }
-
-    if (Date.now() > user.resetOtpExpireAt) {
-      return res.json({ success: false, message: "OTP has expired" });
-    }
-
-    // Hash the new password
     const salt = await bcrypt.genSalt(10);
-    const hashedPassword = await bcrypt.hash(newPassword, salt);
-
-    user.password = hashedPassword;
+    user.password = await bcrypt.hash(newPassword, salt);
     user.resetOtp = "";
     user.resetOtpExpireAt = 0;
+    user.resetOtpAttempts = 0;
+    user.passwordChangedAt = new Date();
     await user.save();
 
     res.json({ success: true, message: "Password reset successfully. Please login." });

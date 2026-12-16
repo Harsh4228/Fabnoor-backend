@@ -12,12 +12,11 @@ export default function softDeletePlugin(schema) {
     deletedBy: { type: mongoose.Schema.Types.ObjectId, ref: "user", default: null },
   });
 
-  function excludeDeleted(next) {
+  function excludeDeleted() {
     const query = this.getQuery();
     if (query.isDeleted === undefined) {
       this.where({ isDeleted: { $ne: true } });
     }
-    next();
   }
 
   ["find", "findOne", "countDocuments", "findOneAndUpdate"].forEach((method) => {

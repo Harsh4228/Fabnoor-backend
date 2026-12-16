@@ -1,6 +1,8 @@
 import userModel from "../models/userModel.js";
 import productModel from "../models/productModel.js";
 import categoryModel from "../models/categoryModel.js";
+import { escapeRegex, publicProduct } from "../utils/security.js";
+import { findVariantIndex } from "../utils/variants.js";
 import { uploadBufferToCloudinary, deleteFromCloudinaryByUrl } from "../config/cloudinary.js";
 
 /* Canonical size order — used to normalise sizes before saving */
@@ -189,11 +191,12 @@ const listProducts = async (req, res) => {
     }
 
     if (search) {
+      const term = escapeRegex(search);
       query.$or = [
-        { name: { $regex: search, $options: "i" } },
-        { description: { $regex: search, $options: "i" } },
-        { category: { $regex: search, $options: "i" } },
-        { subCategory: { $regex: search, $options: "i" } },
+        { name: { $regex: term, $options: "i" } },
+        { description: { $regex: term, $options: "i" } },
+        { category: { $regex: term, $options: "i" } },
+        { subCategory: { $regex: term, $options: "i" } },
       ];
     }
 
@@ -295,7 +298,7 @@ const listProducts = async (req, res) => {
     const products = result[0].data;
     const totalCount = result[0].metadata[0]?.totalCount || 0;
 
-    res.json({ success: true, products, totalCount });
+    res.json({ success: true, products: isAdmin ? products : products.map(publicProduct), totalCount });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -311,12 +314,8 @@ const singleProduct = async (req, res) => {
     const product = await productModel.findById(req.params.id).lean();
     if (!product)
       return res.status(404).json({ success: false, message: "Not found" });
-    // Strip hidden variants for public view
-    const filtered = {
-      ...product,
-      variants: (product.variants || []).filter((v) => !v.hidden),
-    };
-    res.json({ success: true, product: filtered });
+    const isAdmin = req.user?.role === "admin";
+    res.json({ success: true, product: isAdmin ? product : publicProduct(product) });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -330,11 +329,12 @@ const singleProduct = async (req, res) => {
 const getProductsByIds = async (req, res) => {
   try {
     const { ids } = req.body;
-    if (!ids || !Array.isArray(ids)) {
+    if (!ids || !Array.isArray(ids) || ids.length > 200) {
       return res.status(400).json({ success: false, message: "Array of ids required" });
     }
     const products = await productModel.find({ _id: { $in: ids } }).lean();
-    res.json({ success: true, products });
+    const isAdmin = req.user?.role === "admin";
+    res.json({ success: true, products: isAdmin ? products : products.map(publicProduct) });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -589,7 +589,7 @@ const updateVariantQuick = async (req, res) => {
     if (!product) return res.status(404).json({ success: false, message: "Not found" });
 
     variantUpdates.forEach(update => {
-      const idx = product.variants.findIndex(v => v.code === update.code);
+      const idx = findVariantIndex(product.variants, update);
       if (idx !== -1) {
         if (update.price !== undefined) product.variants[idx].price = Number(update.price);
         if (update.stock !== undefined) product.variants[idx].stock = Number(update.stock);
@@ -610,14 +610,14 @@ const updateVariantQuick = async (req, res) => {
  */
 const toggleVariantHidden = async (req, res) => {
   try {
-    const { id, variantCode } = req.body;
+    const { id, variantCode, color, fabric } = req.body;
     if (!id || !variantCode)
       return res.status(400).json({ success: false, message: "id and variantCode required" });
 
     const product = await productModel.findById(id);
     if (!product) return res.status(404).json({ success: false, message: "Not found" });
 
-    const idx = product.variants.findIndex((v) => v.code === variantCode);
+    const idx = findVariantIndex(product.variants, { code: variantCode, color, fabric });
     if (idx === -1)
       return res.status(404).json({ success: false, message: "Variant not found" });
 

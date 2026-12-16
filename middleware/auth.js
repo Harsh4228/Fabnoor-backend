@@ -47,6 +47,11 @@ const authUser = async (req, res, next) => {
         });
       }
 
+      // A password reset signs out sessions issued before it.
+      if (user.passwordChangedAt && decoded.iat < Math.floor(user.passwordChangedAt / 1000)) {
+        return res.status(401).json({ success: false, message: "Session expired, please login again" });
+      }
+
       req.user = user; // ✅ attach the loaded user
       next();
     } catch (err) {

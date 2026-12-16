@@ -2,251 +2,14 @@ import orderModel from "../models/orderModel.js";
 import userModel from "../models/userModel.js";
 import productModel from "../models/productModel.js";
 import globalDiscountModel from "../models/globalDiscountModel.js";
+import { buildOrder, deductStock, restoreStock, reserveStock } from "../utils/orders.js";
+import { escapeRegex } from "../utils/security.js";
 import Razorpay from "razorpay";
 import crypto from "crypto";
 
 import { sendOrderEmail, sendInvoiceEmail } from "../config/emailService.js";
 import { generateInvoice } from "../config/invoiceGenerator.js";
 import { generateOrderSlip } from "../config/orderSlipGenerator.js";
-
-/* =========================
-   DEDUCT STOCK ON ORDER
-========================= */
-const deductStock = async (items) => {
-  if (!Array.isArray(items) || !items.length) return;
-
-  for (const item of items) {
-    try {
-      const pid = item.productId?.toString();
-      const qty = Number(item.quantity || 1);
-      const code = (item.code || "").trim();
-      const color = (item.color || "").trim().toLowerCase();
-      const fabric = (item.fabric || item.type || "").trim().toLowerCase();
-
-      if (!pid) {
-        console.warn("[stock] skipping item - no productId");
-        continue;
-      }
-
-      // Use .lean() to get RAW MongoDB document — bypasses Mongoose strict mode.
-      // This means ALL fields are visible (including old `type` field on legacy products).
-      const product = await productModel.findById(pid).lean();
-
-      if (!product || !product.variants?.length) {
-        console.warn(`[stock] product not found or no variants: ${pid}`);
-        continue;
-      }
-
-      // Find variant index with priority fallbacks
-      let idx = -1;
-
-      // 1. Exact code match (most reliable — code is unique per variant)
-      if (code) {
-        idx = product.variants.findIndex(
-          (v) => (v.code || "").trim() === code
-        );
-      }
-
-      // 2. color + fabric match (new schema)
-      if (idx === -1 && (color || fabric)) {
-        idx = product.variants.findIndex((v) => {
-          const vColor = (v.color || "").trim().toLowerCase();
-          const vFabric = (v.fabric || "").trim().toLowerCase();
-          return vColor === color && vFabric === fabric;
-        });
-      }
-
-      // 3. color + type match (OLD schema — type field was before rename)
-      if (idx === -1 && (color || fabric)) {
-        idx = product.variants.findIndex((v) => {
-          const vColor = (v.color || "").trim().toLowerCase();
-          const vType = (v.type || "").trim().toLowerCase();
-          return vColor === color && vType === fabric;
-        });
-      }
-
-      // 4. color-only match (last resort for simple products)
-      if (idx === -1 && color) {
-        idx = product.variants.findIndex(
-          (v) => (v.color || "").trim().toLowerCase() === color
-        );
-      }
-
-      // 5. Just use first variant if all else fails
-      if (idx === -1) {
-        console.warn(`[stock] no variant match for product ${pid} (code=${code}, color=${color}, fabric=${fabric}), using first variant`);
-        idx = 0;
-      }
-
-      const currentStock = Number(product.variants[idx].stock ?? 0);
-      const newStock = Math.max(0, currentStock - qty);
-
-      // Direct index-based $set — bypasses ALL subdoc change-detection issues
-      const updateRes = await productModel.updateOne(
-        { _id: pid },
-        { $set: { [`variants.${idx}.stock`]: newStock } }
-      );
-
-      if (updateRes.modifiedCount > 0) {
-        console.log(
-          `[stock] ✅ product=${pid} variant[${idx}] (${product.variants[idx].color}) stock: ${currentStock} → ${newStock} (deducted ${qty})`
-        );
-      } else {
-        console.warn(`[stock] ⚠️ updateOne matched 0 docs for product ${pid}`);
-      }
-    } catch (err) {
-      console.error(`[stock] ❌ error for product ${item?.productId}:`, err.message);
-    }
-  }
-};
-
-/* =========================
-   RESTORE STOCK ON CANCEL
-========================= */
-const restoreStock = async (items) => {
-  if (!Array.isArray(items) || !items.length) return;
-
-  for (const item of items) {
-    try {
-      const pid = item.productId?.toString();
-      const qty = Number(item.quantity || 1);
-      const code = (item.code || "").trim();
-      const color = (item.color || "").trim().toLowerCase();
-      const fabric = (item.fabric || item.type || "").trim().toLowerCase();
-
-      if (!pid) {
-        console.warn("[stock] skipping item - no productId");
-        continue;
-      }
-
-      // Use .lean() to get RAW MongoDB document
-      const product = await productModel.findById(pid).lean();
-
-      if (!product || !product.variants?.length) {
-        console.warn(`[stock] product not found or no variants: ${pid}`);
-        continue;
-      }
-
-      // Find variant index with priority fallbacks (same logic as deductStock)
-      let idx = -1;
-      if (code) {
-        idx = product.variants.findIndex(
-          (v) => (v.code || "").trim() === code
-        );
-      }
-      if (idx === -1 && (color || fabric)) {
-        idx = product.variants.findIndex((v) => {
-          const vColor = (v.color || "").trim().toLowerCase();
-          const vFabric = (v.fabric || "").trim().toLowerCase();
-          return vColor === color && vFabric === fabric;
-        });
-      }
-      if (idx === -1 && (color || fabric)) {
-        idx = product.variants.findIndex((v) => {
-          const vColor = (v.color || "").trim().toLowerCase();
-          const vType = (v.type || "").trim().toLowerCase();
-          return vColor === color && vType === fabric;
-        });
-      }
-      if (idx === -1 && color) {
-        idx = product.variants.findIndex(
-          (v) => (v.color || "").trim().toLowerCase() === color
-        );
-      }
-      if (idx === -1) idx = 0;
-
-      const currentStock = Number(product.variants[idx].stock ?? 0);
-      const newStock = currentStock + qty;
-
-      const updateRes = await productModel.updateOne(
-        { _id: pid },
-        { $set: { [`variants.${idx}.stock`]: newStock } }
-      );
-
-      if (updateRes.modifiedCount > 0) {
-        console.log(
-          `[stock] ♻️ product=${pid} variant[${idx}] (${product.variants[idx].color}) stock restored: ${currentStock} → ${newStock} (+${qty})`
-        );
-      }
-    } catch (err) {
-      console.error(`[stock] ❌ restore error for product ${item?.productId}:`, err.message);
-    }
-  }
-};
-
-/* =========================
-   VALIDATE ORDER PRICES
-========================= */
-const validateOrderPrices = async (items, clientTotal, deliveryFee = 0) => {
-  if (!Array.isArray(items) || !items.length) {
-    throw new Error("Cart is empty");
-  }
-
-  let calculatedTotal = 0;
-
-  // Fetch Global Discount
-  const globalDiscountDoc = await globalDiscountModel.findOne();
-  const globalDiscountActive = globalDiscountDoc?.isActive;
-  const globalDiscountPercentage = globalDiscountDoc?.discountPercentage || 0;
-
-  for (const item of items) {
-    const pid = item.productId?.toString();
-    const qty = Number(item.quantity || 1);
-    const code = (item.code || "").trim();
-    const color = (item.color || "").trim().toLowerCase();
-    const fabric = (item.fabric || item.type || "").trim().toLowerCase();
-
-    if (!pid) throw new Error("Invalid item in cart");
-
-    const product = await productModel.findById(pid).lean();
-    if (!product || !product.variants?.length) {
-      throw new Error(`Product not found: ${item.name || pid}`);
-    }
-
-    let idx = -1;
-    if (code) idx = product.variants.findIndex(v => (v.code || "").trim() === code);
-    if (idx === -1 && (color || fabric)) {
-      idx = product.variants.findIndex(v => {
-        const vColor = (v.color || "").trim().toLowerCase();
-        const vFabric = (v.fabric || "").trim().toLowerCase();
-        return vColor === color && vFabric === fabric;
-      });
-    }
-    if (idx === -1 && (color || fabric)) {
-      idx = product.variants.findIndex(v => {
-        const vColor = (v.color || "").trim().toLowerCase();
-        const vType = (v.type || "").trim().toLowerCase();
-        return vColor === color && vType === fabric;
-      });
-    }
-    if (idx === -1 && color) {
-      idx = product.variants.findIndex(v => (v.color || "").trim().toLowerCase() === color);
-    }
-    if (idx === -1) idx = 0;
-
-    const matchedVariant = product.variants[idx];
-
-    // Calculate full pack price: per-piece price * number of sizes in the pack
-    const perPiecePrice = Number(matchedVariant?.price || 0);
-    const pieces = Math.max(Number(matchedVariant?.sizes?.length || 1), 1);
-    const packPrice = perPiecePrice * pieces;
-
-    // Apply Discount Logic: Global overrides Product-specific
-    const discount = globalDiscountActive ? globalDiscountPercentage : (product.discount || 0);
-    const discountedPackPrice = packPrice * (1 - discount / 100);
-
-    calculatedTotal += discountedPackPrice * qty;
-  }
-
-  // Round to handle floating point precision
-  const expectedTotal = Math.round(calculatedTotal + deliveryFee);
-
-  if (expectedTotal !== clientTotal) {
-    throw new Error(`Price mismatch. The product prices have been updated. Expected: ₹${expectedTotal}, Received: ₹${clientTotal}. Please refresh your cart.`);
-  }
-
-  return true;
-};
 
 /* =========================
    GLOBAL CONFIG
@@ -285,8 +48,9 @@ const placeOrder = async (req, res) => {
     console.log('[order] placeOrder called - Authorization header present:', !!req.headers?.authorization);
 
     // ✅ ENFORCE PRICE VALIDATION
+    let lines;
     try {
-      await validateOrderPrices(items, amount);
+      ({ lines } = await buildOrder(items, amount));
     } catch (validationErr) {
       return res.status(400).json({
         success: false,
@@ -316,15 +80,27 @@ const placeOrder = async (req, res) => {
       return res.status(409).json({ success: false, message: "Duplicate order detected. If this was not intended, please check your orders." });
     }
 
-    const order = await orderModel.create({
-      userId: req.user._id, // ✅ FIX
-      items,
-      amount,
-      address,
-      paymentMethod: "COD",
-      payment: false,
-      status: "Order Placed",
-    });
+    try {
+      await reserveStock(lines);
+    } catch (stockErr) {
+      return res.status(409).json({ success: false, message: stockErr.message });
+    }
+
+    let order;
+    try {
+      order = await orderModel.create({
+        userId: req.user._id,
+        items: lines,
+        amount,
+        address,
+        paymentMethod: "COD",
+        payment: false,
+        status: "Order Placed",
+      });
+    } catch (err) {
+      await restoreStock(lines);
+      throw err;
+    }
 
     // ✅ Clear cart and Save Address if empty
     const updateData = { cartData: {} };
@@ -349,19 +125,11 @@ const placeOrder = async (req, res) => {
 
     await userModel.findByIdAndUpdate(req.user._id, updateData, { new: true });
 
-    // ✅ Deduct stock (foreground — so failures are visible, not silent)
-    try {
-      await deductStock(items);
-    } catch (err) {
-      // Non-fatal — order is placed, just log the issue
-      console.error("[stock] deductStock error (COD):", err.message);
-    }
-
     // ✅ Send email
     if (req.user.email) {
       // schedule order confirmation email in background to avoid blocking response
       setImmediate(() => {
-        sendOrderEmail(req.user.email, items, amount).catch((err) => {
+        sendOrderEmail(req.user.email, lines, amount).catch((err) => {
           console.error("Background sendOrderEmail error:", err);
         });
       });
@@ -404,8 +172,9 @@ const placeOrderRazorpay = async (req, res) => {
     }
 
     // ✅ ENFORCE PRICE VALIDATION
+    let lines;
     try {
-      await validateOrderPrices(items, amount);
+      ({ lines } = await buildOrder(items, amount));
     } catch (validationErr) {
       return res.status(400).json({
         success: false,
@@ -426,7 +195,7 @@ const placeOrderRazorpay = async (req, res) => {
 
     const order = await orderModel.create({
       userId: req.user._id, // ✅ FIX
-      items,
+      items: lines,
       amount,
       address,
       paymentMethod: "Razorpay",
@@ -516,15 +285,16 @@ const verifyRazorpay = async (req, res) => {
       razorpay_order_id
     );
 
-    const order = await orderModel.findByIdAndUpdate(
-      razorpayOrder.receipt,
-      {
-        payment: true,
-        paymentId: razorpay_payment_id,
-        status: "Order Placed",
-      },
+    // Matching on payment:false means a replayed request changes nothing.
+    const order = await orderModel.findOneAndUpdate(
+      { _id: razorpayOrder.receipt, userId: req.user._id, payment: false },
+      { payment: true, paymentId: razorpay_payment_id, status: "Order Placed" },
       { new: true }
     );
+
+    if (!order) {
+      return res.status(409).json({ success: false, message: "Payment already processed" });
+    }
 
     // ✅ Clear cart
     await userModel.findByIdAndUpdate(order.userId, {
@@ -730,8 +500,9 @@ const placeOrderWhatsApp = async (req, res) => {
     }
 
     // ✅ ENFORCE PRICE VALIDATION
+    let lines;
     try {
-      await validateOrderPrices(items, amount);
+      ({ lines } = await buildOrder(items, amount));
     } catch (validationErr) {
       return res.status(400).json({ success: false, message: validationErr.message });
     }
@@ -746,15 +517,27 @@ const placeOrderWhatsApp = async (req, res) => {
       return res.status(409).json({ success: false, message: "Duplicate order detected." });
     }
 
-    const order = await orderModel.create({
-      userId: req.user._id,
-      items,
-      amount,
-      address,
-      paymentMethod: "WhatsApp",
-      payment: false,
-      status: "Order Placed",
-    });
+    try {
+      await reserveStock(lines);
+    } catch (stockErr) {
+      return res.status(409).json({ success: false, message: stockErr.message });
+    }
+
+    let order;
+    try {
+      order = await orderModel.create({
+        userId: req.user._id,
+        items: lines,
+        amount,
+        address,
+        paymentMethod: "WhatsApp",
+        payment: false,
+        status: "Order Placed",
+      });
+    } catch (err) {
+      await restoreStock(lines);
+      throw err;
+    }
 
     // ✅ Clear cart and save address if user has none
     const updateData = { cartData: {} };
@@ -772,13 +555,6 @@ const placeOrderWhatsApp = async (req, res) => {
       }
     }
     await userModel.findByIdAndUpdate(req.user._id, updateData, { new: true });
-
-    // ✅ Deduct stock
-    try {
-      await deductStock(items);
-    } catch (err) {
-      console.error("[stock] deductStock error (WhatsApp):", err.message);
-    }
 
     res.json({
       success: true,
@@ -959,45 +735,39 @@ const getDeliveredReport = async (req, res) => {
     }
 
     if (state && state !== "All") {
-      match["address.state"] = { $regex: new RegExp(`^${state}$`, "i") };
+      match["address.state"] = { $regex: new RegExp(`^${escapeRegex(state)}$`, "i") };
     }
 
     if (city) {
-      match["address.city"] = { $regex: new RegExp(city, "i") };
+      match["address.city"] = { $regex: new RegExp(escapeRegex(city), "i") };
     }
 
-    // ── Fetch orders with user populated ──────────────────────
-    let query = orderModel
+    // ── Fetch, search across all matches, then paginate ───────
+    let orders = await orderModel
       .find(match)
       .populate("userId", "name shopName mobile email")
-      .sort({ createdAt: -1 });
+      .sort({ createdAt: -1 })
+      .lean();
 
-    const totalCount = await orderModel.countDocuments(match);
-
-    // Pagination: skip for table view; return all for export
-    if (!exportAll || exportAll !== "true") {
-      const pageNum = parseInt(page, 10) || 1;
-      const limitNum = parseInt(limit, 10) || 50;
-      query = query.skip((pageNum - 1) * limitNum).limit(limitNum);
+    if (search && String(search).trim()) {
+      const term = String(search).trim().toLowerCase();
+      orders = orders.filter((o) =>
+        [
+          o.orderNumber,
+          o.userId?.name || o.address?.fullName,
+          o.userId?.shopName,
+          ...(o.items || []).map((i) => i.name),
+        ].some((value) => String(value || "").toLowerCase().includes(term))
+      );
     }
 
-    let orders = await query.lean();
+    const matched = orders;
+    const totalCount = matched.length;
 
-    // ── Optional: text search across order# / customer / product ──
-    if (search && search.trim()) {
-      const s = search.trim().toLowerCase();
-      orders = orders.filter((o) => {
-        const orderNo = (o.orderNumber || "").toLowerCase();
-        const custName = (o.userId?.name || o.address?.fullName || "").toLowerCase();
-        const custShop = (o.userId?.shopName || "").toLowerCase();
-        const products = (o.items || []).map((i) => (i.name || "").toLowerCase());
-        return (
-          orderNo.includes(s) ||
-          custName.includes(s) ||
-          custShop.includes(s) ||
-          products.some((p) => p.includes(s))
-        );
-      });
+    if (exportAll !== "true") {
+      const pageNum = parseInt(page, 10) || 1;
+      const limitNum = parseInt(limit, 10) || 50;
+      orders = matched.slice((pageNum - 1) * limitNum, pageNum * limitNum);
     }
 
     // ── Expand to line-item rows (one row per item per order) ──
@@ -1045,9 +815,7 @@ const getDeliveredReport = async (req, res) => {
     }
 
     // ── Summary stats (computed from all filtered orders, not just page) ──
-    const allForSummary = exportAll === "true"
-      ? orders
-      : await orderModel.find(match).lean();
+    const allForSummary = matched;
 
     let sumOrders  = 0;
     let sumRevenue = 0;
@@ -1061,7 +829,7 @@ const getDeliveredReport = async (req, res) => {
       for (const item of o.items || []) {
         sumItems += Number(item.quantity) || 1;
       }
-      if (o.userId) customerSet.add(o.userId.toString());
+      if (o.userId) customerSet.add(String(o.userId._id));
       if (o.address?.state) stateSet.add(o.address.state);
     }
 
