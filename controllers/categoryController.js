@@ -1,5 +1,9 @@
 import categoryModel from "../models/categoryModel.js";
 import productModel from "../models/productModel.js";
+import { uploadBufferToCloudinary, deleteFromCloudinaryByUrl } from "../config/cloudinary.js";
+
+const uploadCategoryImage = async (file) =>
+    (await uploadBufferToCloudinary(file.buffer, { folder: "fabnoor/categories" })).secure_url;
 
 // Add Category
 const addCategory = async (req, res) => {
@@ -22,7 +26,8 @@ const addCategory = async (req, res) => {
 
         const category = await categoryModel.create({ 
             name: name.trim(),
-            sequence: finalSequence
+            sequence: finalSequence,
+            image: req.file ? await uploadCategoryImage(req.file) : ""
         });
         res.json({ success: true, message: "Category added", category });
     } catch (error) {
@@ -121,6 +126,7 @@ const permanentlyDeleteCategory = async (req, res) => {
             return res.status(404).json({ success: false, message: "Category not found in trash" });
         }
         await category.deleteOne();
+        await deleteFromCloudinaryByUrl(category.image);
         res.json({ success: true, message: "Category permanently deleted" });
     } catch (error) {
         console.error(error);
@@ -131,7 +137,7 @@ const permanentlyDeleteCategory = async (req, res) => {
 // Update Category
 const updateCategory = async (req, res) => {
     try {
-        const { id, name, sequence } = req.body;
+        const { id, name, sequence, removeImage } = req.body;
         if (!name) {
             return res.status(400).json({ success: false, message: "Name is required" });
         }
@@ -146,7 +152,15 @@ const updateCategory = async (req, res) => {
             sequence: sequence !== undefined ? Number(sequence) : category.sequence
         };
         
+        if (req.file) updateData.image = await uploadCategoryImage(req.file);
+        else if (removeImage === "true") updateData.image = "";
+
         await categoryModel.findByIdAndUpdate(id, updateData);
+
+        // Delete the replaced photo only after the change is saved
+        if (updateData.image !== undefined && category.image) {
+            await deleteFromCloudinaryByUrl(category.image);
+        }
         res.json({ success: true, message: "Category updated" });
     } catch (error) {
         console.error(error);

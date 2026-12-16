@@ -21,6 +21,11 @@ const categorySchema = new mongoose.Schema({
     sequence: {
         type: Number,
         default: 1
+    },
+    // Optional. The storefront falls back to a product photo when empty.
+    image: {
+        type: String,
+        default: ""
     }
 }, { timestamps: true });
 

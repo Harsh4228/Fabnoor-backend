@@ -183,6 +183,17 @@ test("link preview escapes text and shows no price", async () => {
   assert.equal((await call("/share/product/nonsense")).status, 404);
 });
 
+test("a category works without a photo and returns one when set", async () => {
+  const as = tokenFor(admin);
+  const added = await call("/api/category/add", { token: as, body: { name: "Sarees" } });
+  assert.equal(added.body.category.image, "");
+  await db.collection("categories").updateOne({ name: "Sarees" }, { $set: { image: "https://example.test/s.jpg" } });
+  const meta = async () => (await call("/api/product/metadata")).body.categories.find((c) => c.name === "Sarees");
+  assert.equal((await meta()).image, "https://example.test/s.jpg");
+  await call("/api/category/update", { token: as, body: { id: added.body.category._id, name: "Sarees", removeImage: "true" } });
+  assert.equal((await meta()).image, "");
+});
+
 test("sitemap and security headers", async () => {
   const res = await call("/sitemap.xml");
   assert.match(res.body, /\/product\//);
