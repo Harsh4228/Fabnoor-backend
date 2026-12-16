@@ -416,8 +416,13 @@ const updateStatus = async (req, res) => {
     }
 
     const oldStatus = order.status;
+    // Change it only if nobody else has in the meantime, so a double click
+    // can't return the same stock twice.
+    const changed = await orderModel.updateOne({ _id: order._id, status: oldStatus }, { status });
+    if (!changed.matchedCount) {
+      return res.status(409).json({ success: false, message: "This order was just updated. Please refresh." });
+    }
     order.status = status;
-    await order.save();
 
     // ✅ AUTOMATIC STOCK MANAGEMENT
     if (oldStatus !== "Cancelled" && status === "Cancelled") {

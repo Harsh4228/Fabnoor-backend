@@ -165,6 +165,24 @@ test("order numbers, trash, restore and cart still work", async () => {
   }
 });
 
+test("cancelling twice at once returns stock only once", async () => {
+  await db.collection("products").updateOne({}, { $set: { "variants.1.hidden": false, "variants.1.stock": 2 } });
+  const placed = await call("/api/order/place", { token: tokenFor(user), body: { items: [line("Green", 2)], amount: 400, address } });
+  assert.equal(placed.body.success, true, JSON.stringify(placed.body));
+  const cancel = () => call("/api/order/status", { token: tokenFor(admin), body: { orderId: placed.body.order._id, status: "Cancelled" } });
+  await Promise.all([cancel(), cancel(), cancel(), cancel()]);
+  assert.deepEqual(await stocks(), [2, 2]);
+});
+
+test("link preview escapes text and shows no price", async () => {
+  await db.collection("products").updateOne({}, { $set: { name: "<b>Dress" } });
+  const res = await call(`/share/product/${product.insertedId}`);
+  assert.match(res.body, /og:title/);
+  assert.ok(!res.body.includes("<b>"));
+  assert.ok(!/price/i.test(res.body));
+  assert.equal((await call("/share/product/nonsense")).status, 404);
+});
+
 test("sitemap and security headers", async () => {
   const res = await call("/sitemap.xml");
   assert.match(res.body, /\/product\//);

@@ -20,6 +20,7 @@ import whatsappRouter from "./routes/whatsappRoute.js";
 import cors from "cors";
 import helmet from "helmet";
 import sitemap from "./routes/sitemapRoute.js";
+import shareProduct from "./routes/shareRoute.js";
 import { initSocket } from "./config/socket.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -95,6 +96,7 @@ app.use("/api/signup-request", signupRequestRouter);
 app.use("/api/whatsapp", whatsappRouter);
 
 app.get("/sitemap.xml", sitemap);
+app.get("/share/product/:id", shareProduct);
 
 // Health
 app.get("/", (req, res) => {
