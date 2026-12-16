@@ -95,6 +95,25 @@ app.get("/", (req, res) => {
   res.send("API working");
 });
 
+// Upload errors (multer) are thrown before the controllers run. Without this,
+// Express answers with an HTML 500 and the admin only sees "status code 500".
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  console.error(`${req.method} ${req.originalUrl} failed:`, err.message);
+
+  let status = err.status || err.statusCode || 500;
+  let message = err.message || "Server error";
+
+  if (err.code === "LIMIT_FILE_SIZE") {
+    status = 413;
+    message = "A file is too large to upload. Photos must be under 10MB each.";
+  } else if (err.name === "MulterError" || /^Only .*allowed$/i.test(message)) {
+    status = 400;
+  }
+
+  res.status(status).json({ success: false, message });
+});
+
 const server = app.listen(port, "0.0.0.0", () => {
   console.log(`Server is running on http://0.0.0.0:${port}`);
 
